@@ -1,0 +1,24 @@
+# --- Web Framework & Server ---
+fastapi==0.110.0
+uvicorn==0.27.1
+pydantic==2.6.1
+pydantic-settings==2.2.1
+
+# --- AI & LLM Interface ---
+# We use the OpenAI SDK to talk to Ollama/Local LLMs
+openai==1.12.0
+httpx==0.27.0
+
+# --- Vector Database & RAG ---
+# ChromaDB handles local vector storage and semantic search
+chromadb==0.4.24
+
+# --- Math & Risk Analytics ---
+# Required for Z-Score volatility and Kelly math in the Risk Engine
+numpy==1.26.4
+scipy==1.13.0
+# --- Utilities ---
+# To manage local environment variables like OLLAMA_BASE_URL
+python-dotenv==1.0.1
+
+# sk-surge-aab8e57212ddea65facb98b9fc4ad559
