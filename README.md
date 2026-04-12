@@ -2,6 +2,8 @@
 
 The AI core of **PalmyraAI**, an autonomous, trustless trading system for the ERC-8004 challenge. This repository houses the "Council of Agents"—a group of specialized LLM-based experts that deliberate on market conditions to produce high-conviction trading signals.
 
+![AI System running](docs/python_agent.png)
+
 ## 🚀 Overview
 
 While the Java backend handles market data ingestion and blockchain execution, this Python FastAPI service serves as the system's intelligence. It utilizes **Llama3 (via Ollama)** to process microstructure and macro data, simulating a professional trading desk's deliberation process.
