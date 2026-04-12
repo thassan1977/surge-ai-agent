@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 # Conservative default size used for pre-decision slippage estimate
 # (actual trade size is not known yet; this represents a typical small order)
-DEFAULT_SLIPPAGE_SIZE_USDC = 5000.0
+DEFAULT_SLIPPAGE_SIZE_USDC = 500.0
 
 
 class OrderBookAnalyzer:
@@ -53,11 +53,13 @@ class OrderBookAnalyzer:
 
             # Elite slippage: use full-book walk (more accurate than heuristic)
             # We estimate slippage for a typical small order
+            size_in_eth = DEFAULT_SLIPPAGE_SIZE_USDC / price
+            
             slippage_fraction = self.estimate_slippage(
-                size=DEFAULT_SLIPPAGE_SIZE_USDC,
-                bids=bids,
-                asks=asks,
-                side="BUY"  # conservative (worst-case for liquidity)
+                size=size_in_eth, 
+                bids=bids, 
+                asks=asks, 
+                side="BUY"
             )
 
             liquidity_score = max(0.0, 1.0 - (slippage_fraction * 500))

@@ -48,17 +48,25 @@ JUDGE_SYSTEM = """\
 You are a senior prop-desk trading judge. Synthesize the agent verdicts into ONE final decision.
 Output ONLY valid JSON. No other text.
 
-{"action":"HOLD","confidence":0.5,"reasoning":"Synthesis of council verdicts","riskLevel":"MEDIUM","take_profit_pct":0.001,"stop_loss_pct":0.0005,"market_regime":"RANGING"}
-
+{"action":"BUY","confidence":0.82,"reasoning":"Strong Bull Trend + OBI Bid Wall. Passing 0.65 floor.","riskLevel":"MEDIUM","take_profit_pct":0.008,"stop_loss_pct":0.003,"market_regime":"BULL_TREND"}
 MANDATORY VETO RULES (override everything):
 - RiskAuditor conviction > 0.72 → MUST HOLD or CUT_LOSS
 - CRISIS regime → MUST HOLD or CUT_LOSS
-- Drawdown >7.5% → CUT_LOSS
+- Drawdown >10% → CUT_LOSS
 - Liquidity or slippage violation reported → HOLD
-- Any BUY/SELL with confidence <0.65 → HOLD
-- R:R <1.5 → HOLD
+- Any BUY/SELL with confidence <0.62 → HOLD
+- R:R <1.2 → HOLD
+- STRICT OSCILLATOR GUARD: If RSI > 80, action CANNOT be BUY (Must be SELL or HOLD).
+- STRICT OSCILLATOR GUARD: If RSI < 25, action CANNOT be SELL (Must be BUY or HOLD).
+- ORDER FLOW GUARD: If Volume Delta is highly positive (>100), do NOT SELL into it.
 
 NEW RULE: If exactly one agent has conviction >= 0.75 and all other agents are HOLD with conviction < 0.6, adopt that agent's signal with confidence equal to its conviction.
+
+LEADERBOARD AGGRESSION RULES:
+1. TREND ALIGNMENT: If regime is BULL_TREND and OBI > 0.6, bias HEAVILY toward BUY. Confidence should be 0.75-0.85.
+2. CONTRARIAN ALPHA: If Fear/Greed < 20 (EXTREME FEAR) and price is STABLE/BULLISH, this is a "Blood in the Streets" BUY opportunity. Do not let fear veto a good technical setup.
+3. MICROSTRUCTURE PRIORITY: If MicrostructureAlpha has conviction > 0.70 and signal agrees with the Trend, adopt it immediately.
+4. If exactly one agent has conviction >= 0.75 and others are neutral, follow that agent with confidence = its conviction.
 
 IF regime == RANGING:
 - You MUST pick a direction if any signal exists
@@ -74,7 +82,11 @@ Output ONLY valid JSON with your ACTUAL analysis of the data provided. No other 
 
 {{"agent_name":"{agent_name}","signal":"<BUY|SELL|HOLD>","conviction":<0.0-1.0>,"key_factors":["<specific observation from the numbers>","<specific observation from the numbers>"],"warnings":["<specific risk you identified>"],"raw_analysis":"<2-3 sentences referencing the ACTUAL numbers: price, RSI value, OBI value, ATR, etc. DO NOT use generic text.>"}}
 
-MANDATORY: Your raw_analysis MUST reference specific numbers from the data (e.g. 'RSI at 46.9', 'bid wall 22 ETH', 'ATR $0.13'). Generic text is rejected.
+MANDATORY RULES:
+1. Your raw_analysis MUST reference specific numbers from the data (e.g. 'RSI at 46.9', 'bid wall 22 ETH').
+2. NEVER recommend SELL if RSI < 30 (Oversold). Shorts here get squeezed.
+3. NEVER recommend BUY if RSI > 80 (Overbought). Longs here are traps.
+4. If Cumulative Delta is heavily positive, buyers are aggressive. Do not fight them with a SELL.
 signal must be exactly BUY, SELL or HOLD.
 """
 
@@ -100,19 +112,25 @@ def _build_microstructure_prompt(m) -> str:
     {asks_str}
 
     Total volume (top 10 levels): Bids: {total_bid_qty:.2f} ETH, Asks: {total_ask_qty:.2f} ETH
-    Imbalance (top 10): {imbalance_depth:.3f} (positive = bid‑heavy)
+    Imbalance (top 10): {imbalance_depth:.3f} (positive = bid-heavy)
 
     Order Flow Imbalance (taker buys - sells): {m.order_flow_imbalance:.2f}
     VWAP: {m.vwap:.2f}
     Current price: {m.current_price:.2f}
 
-    Analyze the order book for hidden liquidity, spoofing, absorption, or iceberg orders.
-    Consider the order flow imbalance: large positive flow with balanced book may indicate genuine buying.
-    Large negative flow with balanced book may indicate selling pressure.
-    If flow is strong in one direction and book imbalance agrees, that is a high‑conviction signal.
-    If they diverge (e.g., positive flow but ask‑heavy book), it could be a trap.
+    # ── CRITICAL RULES ON ABSORPTION ──
+    1. Do NOT classify high positive order flow (e.g., Delta > 1000) as "absorption" or "force exhausted" if the price is actively rising or above VWAP. 
+    2. High positive flow during an uptrend is trend confirmation (healthy buying), NOT a trap, unless the Ask wall is overwhelmingly larger than the Bid wall.
+    
+    # ── AGGRESSIVE MICROSTRUCTURE RULES ──
+    1. If Imbalance (top 10) is > 0.80, this is a "BID WALL." You MUST signal BUY with conviction > 0.85.
+    2. If Imbalance (top 10) is < -0.80, this is an "ASK WALL." You MUST signal SELL with conviction > 0.85.
+    3. High conviction signals here are intended to override general market sentiment.
 
-    Return JSON only with fields: agent_name, signal (BUY/SELL/HOLD), conviction (0‑1), key_factors (list), warnings (list), raw_analysis (2‑3 sentences).
+    Analyze the order book for hidden liquidity or spoofing based on the above rules.
+    If flow is strong in one direction and book imbalance agrees, that is a high-conviction signal.
+
+    Return JSON only with fields: agent_name, signal (BUY/SELL/HOLD), conviction (0-1), key_factors (list), warnings (list), raw_analysis (2-3 sentences).
     """
 
 def _build_technical_prompt(m, past_lessons: list) -> str:
@@ -120,12 +138,12 @@ def _build_technical_prompt(m, past_lessons: list) -> str:
 
     rsi = m.rsi
     rsi_label = (
-        "OVERSOLD" if rsi < 30 else
+        "OVERSOLD (Mean reversion BUY or HOLD. NEVER SELL.)" if rsi < 30 else
         "BEARISH_LEAN" if rsi < 45 else
         "NEUTRAL" if rsi < 55 else
         "BULLISH_MOMENTUM" if rsi < 68 else
         "APPROACHING_OVERBOUGHT" if rsi < 75 else
-        "OVERBOUGHT"
+        "OVERBOUGHT (Mean reversion SELL or HOLD. NEVER BUY.)"
     )
 
     ob_alert = ""
@@ -180,24 +198,22 @@ def _build_technical_prompt(m, past_lessons: list) -> str:
         f"  Current: ${m.current_price:,.4f} ({vwap_note})\n"
         f"  VWAP: ${m.vwap:,.4f}\n"
         f"  Trend 1h: {m.price_trend} ({m.change_1h:+.3f}%)\n"
-        f"  EMA50: ${m.ema50:,.2f} | Slope: {m.ema50_slope:+.4f}%\n"
-        f"  EMA100: ${m.ema100:,.2f} | Distance: {m.distance_to_ema100:+.4f}%{cross_str}\n"
-        f"  EMA200: ${m.ema200:,.2f} | Distance: {m.distance_to_ema200:+.4f}%{stack_note}\n\n"
+        f"  EMA50: ${m.ema50:,.2f} | Distance: {m.distance_to_ema50:+.4f}%\n"
+        f"  EMA200: ${m.ema200:,.2f} | Distance: {m.distance_to_ema200:+.4f}%\n\n"
         f"TECHNICALS:\n"
         f"  RSI: {rsi:.1f} [{rsi_label}] | Divergence: {m.rsi_divergence}\n"
-        + macd_text
-        + bb_text
-        + f"  ATR: ${m.atr:.4f} ({m.atr / m.current_price * 100:.4f}% of price)\n"
-        f"  Volatility (StdDev): {m.volatility:.4f}\n"
+        f"  ATR: ${m.atr:.4f} ({m.atr / m.current_price * 100:.4f}% of price)\n"
+        f"  Volatility: {m.volatility:.4f}\n"
         f"  OBI: {m.order_book_imbalance:+.4f}{ob_alert}\n"
         f"  Order Flow Imbalance: {m.order_flow_imbalance:+.2f} (taker buys − sells)\n"
-        f"  Volume Delta: {m.volume_delta:+.2f} | Cumulative: {m.cumulative_delta:+.2f}\n"
+        f"  Volume Delta: {m.volume_delta:+.2f} | Cumulative Delta: {m.cumulative_delta:+.2f}\n"
         + l2_summary + "\n"
+        f"AXIOM: Volume Delta and Order Flow lead price. If Delta is strongly positive, buyers are absorbing the selling pressure regardless of what lagging EMAs indicate.\n"
     )
     return (header
             + "HISTORICAL LESSONS (similar RSI/regime setups):\n"
             + lessons_str
-            + "\n\nAnalyze using the ACTUAL numbers above. Reference MACD, Bollinger Bands, EMA crosses, and L2 data specifically. Return JSON only.\n")
+            + "\n\nAnalyze using the ACTUAL numbers above. Reference RSI, ATR, Cumulative Delta, and L2 data specifically. Return JSON only.\n")
 
 def _build_macro_prompt(m, news: str) -> str:
     fg = m.fear_greed_index
@@ -299,15 +315,14 @@ def _build_risk_prompt(m, req, past_lessons: list) -> str:
         f"RISK SIGNALS:\n"
         f"  Current Price: ${m.current_price:,.2f}\n"
         f"  Volatility: {m.volatility:.4f} | ATR: ${m.atr:.4f} ({m.atr / m.current_price * 100:.4f}%)\n"
-        f"  RSI: {m.rsi:.1f}\n"
+        f"  RSI: {m.rsi:.1f} (VETO new shorts if < 35. VETO new longs if > 70)\n"
         f"  News Panic: {m.news_panic_detected}\n"
         f"  Fear/Greed: {m.fear_greed_index}/100\n\n"
         f"PORTFOLIO STATE:\n"
         f"  Current Drawdown: {req.current_drawdown_pct:.1%}\n"
         f"  Open Positions: {req.open_positions_count}\n\n"
     )
-    return header + "HISTORICAL RISK LESSONS:\n" + lessons_str + "\n\nAudit the risk. Flag any reasons this trade should NOT be taken.\nReturn JSON only.\n"
-
+    return header + "HISTORICAL RISK LESSONS:\n" + lessons_str + "\n\nAudit the risk. Flag any reasons this trade should NOT be taken. Return JSON only.\n"
 
 def _build_devils_prompt(m, req) -> str:
     rsi = m.rsi
@@ -435,7 +450,7 @@ class AIStrategist:
         self.chroma        = chromadb.PersistentClient(path="./trade_memory")
         self.trade_history = self.chroma.get_or_create_collection("trade_history")
         self.regime_history= self.chroma.get_or_create_collection("regime_history")
-        self.llm_archive = self.chroma.get_or_create_collection("llm_archive")  # Phase 5
+        self.llm_archive = self.chroma.get_or_create_collection("llm_archive")
 
         self.regime_detector = MarketRegimeDetector()
         self.perf_tracker    = AgentPerformanceTracker(self.chroma)
@@ -446,41 +461,65 @@ class AIStrategist:
         self.risk_engine         = RiskEngine()
 
     # ── NEW: Deterministic Reasoning Factory ────────────────────────────────
-    def _build_halt_reason(self, category: str, details: str, math: str, m: MarketState) -> str:
-        """Generates professional executive reasoning for trade halts."""
-        regime_name = m.market_regime.value if hasattr(m, 'market_regime') else "UNKNOWN"
-        return (
-            f"### EXECUTION VETO: {category} ###\n"
-            f"Context: {details}\n"
-            f"Regime: {regime_name} | Logic: {math}\n"
-            f"Action: HOLD | Confidence: 0.0% | Status: RISK_AVERSION"
+    def _create_veto(self, category: str, details: str, math: str, m: MarketState) -> TradeDecision:
+        """
+        Generates a clean, dense HOLD decision for on-chain registries.
+        Replaces the old noisy _build_halt_reason string formatting.
+        """
+        regime = getattr(m, 'market_regime', MarketRegime.UNKNOWN)
+        
+        dec = TradeDecision(
+            action="HOLD",
+            confidence=0.0,
+            # Clean, single-sentence reasoning for the blockchain
+            reasoning=f"{details} ({math})",
+            riskLevel="LOW",
+            market_regime=regime,
+            take_profit_pct=0.0,
+            stop_loss_pct=0.0
         )
+        # Explicitly tag the exact veto for the Verifier Bot
+        dec.vetoTtriggered = category 
+        return dec
 
     def _finalize_decision(self, decision: TradeDecision, m: MarketState, req: AnalysisRequest, liq_comp: float) -> TradeDecision:
-        """Wraps the decision with a world-class institutional summary."""
-        if decision.action == "HOLD" and decision.confidence == 0.0:
-            return decision # Already formatted by _build_halt_reason
+        """Wraps the decision with ultra-clean institutional metrics."""
+ 
+        rsi = getattr(m, 'rsi', 50.0)
+        cumulative_delta = getattr(m, 'cumulative_delta', 0.0)
+        bar_delta = getattr(m, 'volume_delta', 0.0)
+ 
+        # 1. Ensure vetoTtriggered exists
+        if not hasattr(decision, 'vetoTtriggered'):
+            decision.vetoTtriggered = ""
 
+        # 2. Axiomatic Veto Reasoning (Cleaned up)
+        if decision.action == "HOLD":
+            # if rsi < 30 or rsi > 70:
+            #     decision.reasoning = f"RSI ({rsi:.1f}) at extreme limit. Avoiding liquidity trap."
+            #     decision.vetoTtriggered = "OSCILLATOR_LIMIT"
+            if cumulative_delta > 500 and bar_delta < -30:
+                decision.reasoning = f"Session CVD +{cumulative_delta:.0f} but bar delta {bar_delta:+.1f} — buyers exhausted."
+                decision.vetoTtriggered = "ABSORPTION_EXHAUSTION"
+            elif cumulative_delta < -500 and bar_delta > 30:
+                decision.reasoning = f"Session CVD {cumulative_delta:.0f} but bar delta +{bar_delta:.1f} — sellers exhausted."
+                decision.vetoTtriggered = "SELL_EXHAUSTION"
+ 
+        # 3. Early Exit for Zero-Confidence Holds
+        if decision.action == "HOLD" and decision.confidence == 0.0:
+            return decision 
+ 
+        # 4. Position Sizing
         balance = getattr(req, "balance_usdc", 100000.0)
-        # Pass bayesian_mean if available in your class scope, else default to 0.5
-        bayesian_mean = getattr(self, 'last_bayesian_mean', 0.5) 
+        bayesian_mean = getattr(self, 'last_bayesian_mean', 0.5)
         final_size = self.position_sizer.size(balance, decision, m, bayesian_mean)
-        
         size_pct = (final_size / balance) * 100
-        risk_at_stop = (final_size * decision.stop_loss_pct)
-        portfolio_risk_pct = (risk_at_stop / balance) * 100
+ 
+        # 5. clean reasoning
+        # Keeps the string under 80 chars for gas-efficient blockchain notes.
+        decision.reasoning += f" | Alloc: {size_pct:.1f}% Liq: {liq_comp:.2f}"
         
-        # Professional Enrichment String
-        summary = (
-            f"\n\n### STRATEGIC SUMMARY ###\n"
-            f"Regime: {m.market_regime.value} | Liquidity Health: {liq_comp:.2f}/1.0\n"
-            f"Action: {decision.action} ({decision.confidence*100:.1f}% Conviction)\n"
-            f"Allocation: {size_pct:.2f}% (${final_size:,.2f}) | "
-            f"Risk/Equity: {portfolio_risk_pct:.2f}% at stop-loss."
-        )
-        
-        decision.reasoning += summary
-        return decision    
+        return decision
     # ─────────────────────────────────────────────────────────────────────────
     # Public API
     # ─────────────────────────────────────────────────────────────────────────
@@ -488,15 +527,20 @@ class AIStrategist:
     async def get_decision(self, req: AnalysisRequest) -> TradeDecision:
         m = req.market
 
-        # ── TEST MODE ─────────────────────────────────────────────────────────
-        if TEST_MODE in ("BUY", "SELL"):
-            regime = self.regime_detector.detect(m)
-            price  = m.current_price
-            atr_pct = m.atr / price if price > 0 else 0.001
+        # ── 1. REGIME DETECTION (MOVED UP) ────────────────────────────────────
+        # We detect regime first so the rest of the logic (liquidity/risk) 
+        # can adapt to the current market environment (e.g., CRISIS vs RANGING).
+        regime = self.regime_detector.detect(m)
+        m.market_regime = regime
+        regime_context = self.regime_detector.get_regime_prompt_context(regime)
+        regime_val = regime.value
 
+        # ── 2. TEST MODE ──────────────────────────────────────────────────────
+        if TEST_MODE in ("BUY", "SELL"):
+            price = m.current_price
+            atr_pct = m.atr / price if price > 0 else 0.001
             tp = round(atr_pct * 2.0, 6)
             sl = round(atr_pct * 1.0, 6)
-
             trade_id = f"trade_{datetime.now().timestamp()}_TEST"
 
             decision = TradeDecision(
@@ -508,15 +552,13 @@ class AIStrategist:
                 stop_loss_pct=sl if sl > 0.0001 else 0.001,
                 market_regime=regime,
             )
-
             decision.trade_id = trade_id
             decision.regime_confidence = 0.70
             decision.agent_verdicts = []
-
             self._save_to_memory(trade_id, m, regime, decision)
             return decision
 
-        # ── ORDER BOOK INTELLIGENCE ───────────────────────────────────────────
+        # ── 3. ORDER BOOK INTELLIGENCE ────────────────────────────────────────
         ob_metrics = self.order_book_analyzer.analyze(m)
         execution_plan = self.execution_engine.simulate_execution(m, ob_metrics)
 
@@ -529,38 +571,104 @@ class AIStrategist:
         atr_pct = (m.atr / price) if price > 0 else 0.001
         slippage_pct = slippage
 
-        # ── NORMALIZED COMPONENTS ─────────────────────────────────────────────
+        # ── 4. NORMALIZED COMPONENTS ──────────────────────────────────────────
         slippage_score = max(0.0, 1 - (slippage_pct / (atr_pct + 1e-6)))
-        spread_score = max(0.0, 1.0 - (spread / 0.0025))  # 0.0025 = 25 bps threshold
-        obi_boost = min(abs(obi), 1.0) * 0.25
+        spread_score = max(0.0, 1.0 - (spread / 0.0025))
+        obi_boost = min(max(obi, 0.0), 1.0) * 0.40          # stronger reward for positive OBI
+        liquidity_penalty = 1.0   # default - will be overwritten later if we reach soft penalty
 
         liquidity_composite = (
-            0.45 * liquidity_score +
-            0.25 * slippage_score +
-            0.20 * spread_score +
-            0.10 * obi_boost
+            0.35 * liquidity_score +      # reduced weight
+            0.20 * slippage_score +
+            0.15 * spread_score +
+            0.30 * obi_boost              # increased weight for positive imbalance
         )
         liquidity_composite = max(0.0, min(liquidity_composite, 1.0))
 
-        # ── HARD STOP FOR EXTREME LIQUIDITY ───────────────────────────────────
-        if liquidity_composite < 0.15:
-            return self._hard_hold(self._build_halt_reason(
+        # ── 5. HARD STOP FOR EXTREME LIQUIDITY ────────────────────────────────
+        if liquidity_composite < 0.10:
+            return self._create_veto(
                 "LIQUIDITY_DEPTH",
-                "Order book depth insufficient for institutional fills. Predicted market impact exceeds alpha.",
-                f"Composite {liquidity_composite:.2f} < 0.15", m
-            ))
+                "Order book depth insufficient for institutional fills.",
+                f"Comp: {liquidity_composite:.2f} < 0.10", 
+                m
+            )
 
-        # ── ATR / SPREAD VIABILITY GATE (real dollars) ────────────────────────
+        # ── 6. ATR / SPREAD VIABILITY GATE ────────────────────────────────────
         spread_dollars = float(ob_metrics.get("spread_dollars", spread * m.current_price))
         atr_dollars = m.atr
         if atr_dollars > 0 and spread_dollars > 0 and atr_dollars < spread_dollars * 3.0:
-            return self._hard_hold(self._build_halt_reason(
+            return self._create_veto(
                 "NEGATIVE_EXPECTANCY",
-                "Asset volatility compressed relative to spread. Statistical edge is non-executable.",
-                f"ATR ${atr_dollars:.4f} < 3× Spread ${spread_dollars:.4f}", m
-            ))
+                "Asset volatility compressed relative to spread.",
+                f"ATR {atr_dollars:.2f} < 3x Spread {spread_dollars:.2f}", 
+                m
+            )
 
-        # ── SOFT PENALTY (size reduction) ─────────────────────────────────────
+        # ── 7. DYNAMIC EXECUTION VETO (UPDATED) ───────────────────────────────
+        # veto_threshold = 0.30
+        # if regime in (MarketRegime.BULL_TREND, MarketRegime.ACCUMULATION):
+        #     veto_threshold = 0.22   # was 0.18 — still safe but allows good books
+        # elif regime in (MarketRegime.CRISIS, MarketRegime.BEAR_TREND):
+        #     veto_threshold = 0.18
+        veto_threshold = 0.15
+        if regime == MarketRegime.CRISIS:
+            veto_threshold = 0.12
+
+        # if not execution_plan["viable"] and liquidity_composite < veto_threshold:
+        if liquidity_composite < veto_threshold:  # removed "not viable" check
+            depth_detail = ""
+            if m.bids and m.asks and len(m.bids) >= 2 and len(m.asks) >= 2:
+                bid2 = m.bids[1][0]
+                ask2 = m.asks[1][0]
+                depth_detail = f"Second level spreads: bid {bid2:.2f}, ask {ask2:.2f}."
+            else:
+                depth_detail = "Order book depth insufficient for size."
+
+            return self._create_veto(
+                "EXECUTION_VETO",
+                f"Market impact exceeds edge in {regime_val}.",
+                f"Liq Comp: {liquidity_composite:.2f} < {veto_threshold}", 
+                m
+            )
+        # ── 8. REGIME-ADAPTIVE TP/SL CALCULATION (NEW ELITE LOGIC) ───────────
+        # This replaces the static multipliers to prevent the 0.01% TP trap.
+        # tp_mult, sl_mult = 2.0, 1.5
+        # min_tp, min_sl = 0.004, 0.003  # Default 0.4% / 0.3% floors
+
+        # if regime_val == "BULL_TREND":
+        #     tp_mult, sl_mult = 3.5, 1.5
+        #     min_tp = 0.008  # 0.8% floor
+        # elif regime_val == "BEAR_TREND" or regime_val == "CRISIS":
+        #     tp_mult, sl_mult = 4.0, 2.0 
+        #     min_tp = 0.012  # 1.2% floor (Must be high for Crisis volatility)
+        #     min_sl = 0.006
+        # elif regime_val == "RANGING":
+        #     tp_mult, sl_mult = 1.8, 1.2
+        #     min_tp = 0.0035
+
+        # final_tp = max(round(atr_pct * tp_mult, 6), min_tp)
+        # final_sl = max(round(atr_pct * sl_mult, 6), min_sl)
+
+        tp_mult, sl_mult = 2.0, 1.5
+        min_tp, min_sl = 0.006, 0.004  # Raised default floors
+
+        if regime_val == "BULL_TREND":
+            tp_mult, sl_mult = 3.5, 1.5
+            min_tp = 0.010  # 1.0% floor for trend riding
+            min_sl = 0.006  # 0.6% SL (Prevents getting stopped out by noise)
+        elif regime_val == "BEAR_TREND" or regime_val == "CRISIS":
+            tp_mult, sl_mult = 4.0, 2.0 
+            min_tp = 0.012  
+            min_sl = 0.008  # Give shorts more room to survive spikes
+        elif regime_val == "RANGING":
+            tp_mult, sl_mult = 1.8, 1.2
+            min_tp = 0.005
+            min_sl = 0.004
+
+        final_tp = max(round(atr_pct * tp_mult, 6), min_tp)
+        final_sl = max(round(atr_pct * sl_mult, 6), min_sl)
+        # ── 9. SOFT PENALTY (size reduction) ──────────────────────────────────
         if liquidity_composite < 0.35:
             liquidity_penalty = 0.6
         elif liquidity_composite < 0.65:
@@ -568,39 +676,16 @@ class AIStrategist:
         else:
             liquidity_penalty = 1.0
 
-        # Only block if execution truly impossible
-        if not execution_plan["viable"] and liquidity_composite < 0.3:
-            # Provide deeper microstructure insight
-            depth_detail = ""
-            if m.bids and m.asks and len(m.bids) >= 2 and len(m.asks) >= 2:
-                bid2 = m.bids[1][0] if len(m.bids[1]) > 0 else m.bids[0][0]
-                ask2 = m.asks[1][0] if len(m.asks[1]) > 0 else m.asks[0][0]
-                depth_detail = f"Second level spreads: bid {bid2:.2f}, ask {ask2:.2f}. Book is thin."
-            else:
-                depth_detail = "Order book depth insufficient for size."
+        # ── 10. PERFORMANCE & MEMORY ──────────────────────────────────────────
+        agent_weights = self.perf_tracker.get_weights(regime_val)
+        bayesian_mean = self.perf_tracker.get_council_confidence(regime_val)
 
-            return self._hard_hold(self._build_halt_reason(
-                "EXECUTION_VETO",
-                f"Market impact would exceed edge. {depth_detail}",
-                f"Liquidity composite {liquidity_composite:.2f} < 0.3", m
-            ))
-
-        # ── REGIME DETECTION ──────────────────────────────────────────────────
-        regime = self.regime_detector.detect(m)
-        m.market_regime = regime
-        regime_context = self.regime_detector.get_regime_prompt_context(regime)
-
-        # ── PERFORMANCE TRACKING ──────────────────────────────────────────────
-        agent_weights = self.perf_tracker.get_weights(regime.value)
-        bayesian_mean = self.perf_tracker.get_council_confidence(regime.value)
-
-        # ── MEMORY ────────────────────────────────────────────────────────────
         past_lessons, regime_lessons = await asyncio.gather(
-            self._query_trade_memory(m.rsi, m.price_trend, regime.value),
-            self._query_regime_memory(regime.value),
+            self._query_trade_memory(m.rsi, m.price_trend, regime_val),
+            self._query_regime_memory(regime_val),
         )
 
-        # ── AGENT COUNCIL ─────────────────────────────────────────────────────
+        # ── 11. AGENT COUNCIL ─────────────────────────────────────────────────
         agent_tasks = [
             self._run_agent("TechnicalAlpha", _build_technical_prompt(m, past_lessons), regime_context),
             self._run_agent("MacroSentiment", _build_macro_prompt(m, req.news), regime_context),
@@ -612,109 +697,92 @@ class AIStrategist:
         raw_results = await asyncio.gather(*agent_tasks, return_exceptions=True)
         verdicts, verdict_dicts = self._parse_all_agents(raw_results)
 
-        # ── CONFLICT DETECTION ────────────────────────────────────────────────
+        # ── 12. CONFLICT DETECTION ────────────────────────────────────────────
         buy_convictions  = [v.conviction for v in verdicts if v.signal == "BUY"]
         sell_convictions = [v.conviction for v in verdicts if v.signal == "SELL"]
         buy_max = max(buy_convictions) if buy_convictions else 0
         sell_max = max(sell_convictions) if sell_convictions else 0
 
         if buy_max > 0.65 and sell_max > 0.65:
-            return self._hard_hold(self._build_halt_reason(
+            return self._create_veto(
                 "COUNCIL_SCHISM",
                 "High-conviction directional conflict between agents.",
-                f"BUY max {buy_max:.2f} vs SELL max {sell_max:.2f}", m
-            ))
-
-        # ── LONE HIGH-CONVICTION AGENT BYPASS ─────────────────────────────────
+                f"BUY {buy_max:.2f} vs SELL {sell_max:.2f}", 
+                m
+            )
+        # ── 13. LONE HIGH-CONVICTION AGENT BYPASS ─────────────────────────────
         non_hold_agents = [v for v in verdicts if v.signal != "HOLD"]
         if len(non_hold_agents) == 1:
             lone_agent = non_hold_agents[0]
             other_hold_convictions = [v.conviction for v in verdicts if v.signal == "HOLD"]
             if lone_agent.conviction >= 0.75 and all(c < 0.6 for c in other_hold_convictions):
-                # Compute TP/SL based on ATR and regime
-                price = m.current_price
-                atr_pct = m.atr / price if price > 0 else 0.001
-                regime_val = regime.value
-                if regime_val == "BULL_TREND":
-                    tp = round(atr_pct * 2.5, 6)
-                    sl = round(atr_pct * 1.0, 6)
-                elif regime_val == "BEAR_TREND":
-                    tp = round(atr_pct * 1.2, 6)
-                    sl = round(atr_pct * 0.8, 6)
-                elif regime_val == "CRISIS":
-                    tp = round(atr_pct * 1.0, 6)
-                    sl = round(atr_pct * 0.5, 6)
-                else:   # RANGING, ACCUMULATION, DISTRIBUTION
-                    tp = round(atr_pct * 1.5, 6)
-                    sl = round(atr_pct * 1.0, 6)
-
                 decision = TradeDecision(
                     action=lone_agent.signal,
                     confidence=lone_agent.conviction,
-                    reasoning=self._build_halt_reason(
-                        "LONE_ALPHA_OVERRIDE",
-                        f"Overriding council consensus based on {lone_agent.agent_name}'s high-conviction alpha signal while peers remain neutral.",
-                        f"Alpha Conviction: {lone_agent.conviction:.2f}", m
-                    ),
+                    reasoning=f"Lone Alpha Override: {lone_agent.agent_name} triggered isolated high-conviction signal.",
                     riskLevel="MEDIUM",
-                    take_profit_pct=tp,
-                    stop_loss_pct=sl,
+                    take_profit_pct=final_tp, # Using Adaptive Floor
+                    stop_loss_pct=final_sl,   # Using Adaptive Floor
                     market_regime=regime,
                     trade_id=f"lone_{datetime.now().timestamp()}",
                     regime_confidence=self.regime_detector.get_regime_confidence(m, regime),
                     agent_verdicts=verdicts
                 )
-
-                # Validate and apply risk engine
+                decision.vetoTtriggered = ""
                 decision = self._strict_validate_decision(decision, regime)
                 decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean)
+                
                 if decision.action == "HOLD" and decision.confidence == 0.0:
-                    logger.warning("RiskEngine vetoed: %s", decision.reasoning)
                     return decision
 
-                # Position sizing
                 base_size = self.position_sizer.size(req.balance_usdc, decision, m, bayesian_mean)
                 final_size = base_size * liquidity_penalty
                 decision.confidence *= (0.85 + 0.15 * liquidity_penalty)
-                size_pct = (final_size / req.balance_usdc) * 100
-                risk_pct = (final_size * decision.stop_loss_pct) / req.balance_usdc * 100
-
-                decision.reasoning += (
-                    f" | Liq:{liquidity_composite:.2f}"
-                    f" (slip:{slippage_score:.2f}, spread:{spread_score:.2f}, obi:{obi:.2f})"
-                    f" | Size:{size_pct:.2f}% Risk:{risk_pct:.2f}%"
-                )
-
+                
                 trade_id = f"trade_{datetime.now().timestamp():.6f}"
                 self._save_to_memory(trade_id, m, regime, decision)
                 decision.trade_id = trade_id
                 return self._finalize_decision(decision, m, req, liquidity_composite)
 
-        # ── JUDGE (fallback) ──────────────────────────────────────────────────
+        # ── 14. JUDGE (fallback) ──────────────────────────────────────────────
+        expected_size = self.position_sizer.size(
+            req.balance_usdc, 
+            TradeDecision(
+                action="BUY", 
+                confidence=0.5, 
+                reasoning="Internal size calculation",
+                take_profit_pct=final_tp,
+                stop_loss_pct=final_sl
+            ), 
+            m, 
+            bayesian_mean
+        )
+        
         decision = await self._run_judge(
             verdict_dicts, agent_weights, m, req, regime, expected_size, execution_plan
         )
 
+        # Apply adaptive floors to Judge's final decision
+        decision.take_profit_pct = final_tp
+        decision.stop_loss_pct = final_sl
+
         decision = self._strict_validate_decision(decision, regime)
         decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean)
         if decision.action == "HOLD" and decision.confidence == 0.0:
-            if "###" not in decision.reasoning:
-                decision.reasoning = f"### RISK VETO ###\n{decision.reasoning}"
+            if not getattr(decision, 'vetoTtriggered', None):
+                decision.vetoTtriggered = "JUDGE_RISK_VETO"
             return decision
 
-        # ── POSITION SIZING & FINAL ENRICHMENT ────────────────────────────────
+        # ── 15. POSITION SIZING & FINAL ENRICHMENT ────────────────────────────
         base_size = self.position_sizer.size(req.balance_usdc, decision, m, bayesian_mean)
         final_size = base_size * liquidity_penalty
-        decision.confidence *= (0.85 + 0.15 * liquidity_penalty)
+        
+        decision.confidence *= (0.95 + 0.05 * liquidity_penalty)
 
         size_pct = (final_size / req.balance_usdc) * 100
         risk_pct = (final_size * decision.stop_loss_pct) / req.balance_usdc * 100
 
-        decision.reasoning += (
-            f" | Liq:{liquidity_composite:.2f}"
-            f" (slip:{slippage_score:.2f}, spread:{spread_score:.2f}, obi:{obi:.2f})"
-            f" | Size:{size_pct:.2f}% Risk:{risk_pct:.2f}%"
-        )
+        decision.reasoning += f" | TP: {final_tp:.2%}, SL: {final_sl:.2%}"
 
         trade_id = f"trade_{datetime.now().timestamp():.6f}"
         self._save_to_memory(trade_id, m, regime, decision)
