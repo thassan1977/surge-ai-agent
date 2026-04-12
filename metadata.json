@@ -1,0 +1,6 @@
+{
+  "name": "Surge-Agent V4",
+  "description": "Autonomous ETH/USDC trader using Bayesian council consensus and real-time order book imbalance analysis.",
+  "strategy": "Regime-based momentum trading with institutional risk guardrails.",
+  "version": "1.0.0"
+}

@@ -13,11 +13,11 @@ class RiskEngine:
     MIN_RSI_FOR_SELL      = 15.0
     MAX_VOLATILITY        = 4.5
     MIN_LIQUIDITY_IMBALANCE = -0.8
-    MAX_DRAWDOWN_PCT      = 0.08
-    MAX_OPEN_POSITIONS    = 3
-    MIN_CONFIDENCE        = 0.65
+    MAX_DRAWDOWN_PCT      = 0.20 # was 0.08
+    MAX_OPEN_POSITIONS    = 25
+    MIN_CONFIDENCE        = 0.60
     MIN_REWARD_RISK       = 1.5
-    MAX_CONCURRENT_RISK   = 0.04
+    MAX_CONCURRENT_RISK   = 0.1 # was 0.04
     FUNDING_SQUEEZE_THRESHOLD = -0.0005
     ATR_SL_MULTIPLIER     = 2.0 
 
@@ -160,9 +160,12 @@ class RiskEngine:
         return decision
 
     def _abort(self, original: TradeDecision, reason: str, action: str = "HOLD") -> TradeDecision:
+        is_exit = action in ("SELL", "CUT_LOSS")
+        confidence_value = 1.0 if is_exit else 0.0
+
         return TradeDecision(
             action=action,
-            confidence=0.0,
+            confidence=confidence_value,
             reasoning=reason,
             riskLevel="CRITICAL",
             take_profit_pct=original.take_profit_pct,

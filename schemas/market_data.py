@@ -28,7 +28,7 @@ class MarketRegime(str, Enum):
     ACCUMULATION = "ACCUMULATION"
     DISTRIBUTION = "DISTRIBUTION"
     CRISIS       = "CRISIS"
-
+    UNKNOWN      = "UNKNOWN"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Nested Models
@@ -134,9 +134,6 @@ class MarketState(BaseModel):
  
     # ── Data Quality ─────────────────────────────────────────────────────────
     bar_count:               int   = Field(default=0, alias="barCount")
- 
-    
-    
     
     # Volume-weighted Probability of Informed Trading (0 to 1)
     vpin:                    float = Field(default=0.5 , alias="vpin") 
@@ -236,7 +233,9 @@ class TradeDecision(BaseModel):
     confidence: float = Field(default=0.0, ge=0, le=1)
     reasoning:  str
     riskLevel:  str   = "HIGH"
-
+    # veto category
+    vetoTtriggered:str = Field(default="", alias="vetoTriggered")  # capture exact veto rule
+    
     # ── V3: dynamic TP/SL ───────────────────────────────────────────────────
     take_profit_pct: float = Field(default=0.002, alias="takeProfitPct")
     stop_loss_pct:   float = Field(default=0.001, alias="stopLossPct")
