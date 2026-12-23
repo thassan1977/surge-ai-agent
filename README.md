@@ -1,43 +1,138 @@
-# PalmyraAI: Multi-Agent Trading Council (Python Brain)
+# PalmyraAI: Multi-Agent Trading Council
 
-The AI core of **PalmyraAI**, an autonomous, trustless trading system for the ERC-8004 challenge. This repository houses the "Council of Agents"—a group of specialized LLM-based experts that deliberate on market conditions to produce high-conviction trading signals.
+**Six specialist LLM agents study the market, a judge weighs their views, and fixed risk rules have the final say.**
 
-![AI System running](docs/python_agent.png)
+Built for the AI Trading Agents hackathon on lablab.ai, 2026. It traded ETH/USDC with test funds on the Sepolia network.
 
-## 🚀 Overview
+One LLM asked "should I buy?" tends to give one confident answer. This project splits the question between specialists, includes an agent whose job is to disagree, and never lets an LLM approve its own trade.
 
-While the Java backend handles market data ingestion and blockchain execution, this Python FastAPI service serves as the system's intelligence. It utilizes **Llama3 (via Ollama)** to process microstructure and macro data, simulating a professional trading desk's deliberation process.
+> **The agents advise. The judge decides. The rules can always say no.**
 
-## 🧠 The AI Council
+![The AI service analyzing live ETH/USDC prices](docs/python_agent.png)
 
-The "Brain" consists of six specialized agents that provide diverse perspectives on every trade:
+## How a decision is made
 
-1. **Technical Analyst:** Focuses on indicators (RSI, MACD, Bollinger Bands, EMA).
-2. **Microstructure Expert:** Analyzes Order Book depth, Cumulative Volume Delta (CVD), and bid-ask spreads.
-3. **Macro/Sentiment Agent:** Processes news sentiment and fear/greed indices.
-4. **On-Chain Analyst:** Monitors whale movements and network-level metrics.
-5. **Risk Manager:** Enforces Kelly-based sizing and volatility-adjusted stops.
-6. **Devil’s Advocate:** Specifically looks for reasons *not* to take a proposed trade to prevent bias.
+```mermaid
+flowchart TD
+    A["Market data from the<br/>Java service"] --> B["Detect market type<br/>and check liquidity"]
+    B -->|Too risky| H["HOLD"]
+    B -->|OK| C["Six agents analyze<br/>at the same time"]
+    M[("ChromaDB<br/>past trades")] --> C
+    C --> D{"Strong BUY and SELL<br/>views at once?"}
+    D -->|Yes| H
+    D -->|No| E["Judge combines the views"]
+    E --> F{"Fixed risk rules"}
+    F -->|Fail| H
+    F -->|Pass| G["Decision with stop-loss,<br/>take-profit and reasoning"]
+    G -.->|Result when the trade closes| M
+```
 
+If exactly one agent has a strong view and the others are neutral, its signal skips the judge. It still has to pass the risk rules.
 
+## The agents
 
-## 🛠 Tech Stack
+| Agent | Question it answers | What it looks at |
+|---|---|---|
+| **TechnicalAlpha** | What does the chart say? | RSI, MACD, Bollinger Bands, moving averages, similar past trades |
+| **MicrostructureAlpha** | Who is winning in the order book? | Bids, asks, order flow, volume-weighted price |
+| **MacroSentiment** | What is the mood? | News, Fear & Greed Index, funding rate |
+| **OnChainIntel** | What are large holders doing? | Exchange flows, whale activity, gas prices |
+| **RiskAuditor** | Why might this trade hurt us? | Volatility, drawdown, open positions, similar past trades |
+| **DevilsAdvocate** | What is everyone missing? | Contradictions in the data |
 
-- **Framework:** FastAPI (High-performance Python web framework)
-- **LLM Engine:** Ollama (Llama3:8b)
-- **Data Science:** NumPy, Pandas, Scikit-learn
-- **Vector DB:** ChromaDB (for regime-aware RAG)
-- **Communication:** RESTful API (called by Java Orchestrator)
+Each agent returns a signal (`BUY`, `SELL` or `HOLD`), a conviction score, key factors and warnings as JSON. The **judge** then combines all six into one decision.
 
-## 📁 Project Structure
-```text
-├── services/             # main logic 
-│   ├── ai_strategist.py  # core ai agent prompts + logic
-│   ├── position_sizer.py # position size in USDC based on account risk and market volatility
-|   ....
-│   ├── risk_engine.py    # Risk engine Deterministic Diagnostic Reasoning (Non-LLM)
-│   └── order_book_analyzer.py
-├── schemas/              # data market structures
-├── api/router            # FastAPI endpoints for analyse and metrics
-├── main.py               # Entry point
-└── requirements.txt      # Python dependencies
+All agents run on **Llama 3 8B through Ollama**, on your own machine. The judge has a second local model as a fallback.
+
+## Keeping the AI under control
+
+- **Rules run after the LLM.** Plain Python checks can turn any trade into a `HOLD`. They cover confidence, reward against risk, drawdown, volatility, news panic and more.
+- **Some trades never reach the LLM.** Poor liquidity or a wide spread stops the process before any model is called.
+- **Disagreement means no trade.** Strong `BUY` and `SELL` views at the same time result in `HOLD`.
+- **Code sets the numbers.** Stop-loss and take-profit come from market volatility, not from the LLM. Suggested position size is capped at 5% of the balance.
+- **Bad output is expected.** Broken JSON is repaired where possible, and every decision is validated with Pydantic. If an agent fails, it counts as a neutral vote.
+- **Missing data is stated.** When on-chain data is unavailable, that agent is told to say so instead of guessing.
+
+## Memory
+
+Each trade is saved in ChromaDB with its market conditions. When the trade closes, the result is added. TechnicalAlpha and RiskAuditor then see similar past trades, including whether they won or lost, before giving their next view.
+
+The system also keeps a trust score for each agent in each type of market. Agents that were right gain trust, including those that disagreed with a losing trade. The judge sees these scores, and they affect position size. Older results count for less over time.
+
+## Where it fits
+
+This Python service makes the decisions. A separate Java/Spring Boot service collects market data, calls this API, signs approved trades and sends them to the blockchain.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v1/analyze` | Get a decision, including each agent's view when the full council runs |
+| `POST /api/v1/trade/feedback` | Report how a trade ended |
+| `GET /api/v1/health` | Check that the service is running |
+
+## Try it
+
+You need Python 3.11 and [Ollama](https://ollama.com). The code expects its folder to be called `app`:
+
+```bash
+ollama pull llama3:8b
+
+git clone https://github.com/thassan1977/surge-ai-agent.git app
+python3.11 -m venv venv
+source venv/bin/activate
+pip install -r app/requirements.txt
+
+uvicorn app.main:app --port 8000
+```
+
+Then open `http://localhost:8000/docs`, or send a sample request:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/analyze \
+  -H "Content-Type: application/json" \
+  -d '{
+    "news": "No major news",
+    "balanceUsdc": 10000,
+    "market": {
+      "symbol": "ETH/USDC", "currentPrice": 2200, "vwap": 2195,
+      "rsi": 55, "atr": 9, "volatility": 1.2,
+      "priceTrend": "UP", "change1h": 0.4,
+      "ema50": 2190, "ema100": 2180, "ema200": 2150, "barCount": 200,
+      "orderBookImbalance": 0.5, "fearGreedIndex": 50,
+      "bids": [[2199.9, 20], [2199.8, 20]],
+      "asks": [[2200.0, 15], [2200.1, 15]]
+    }
+  }'
+```
+
+The first request needs internet access, because ChromaDB downloads a small embedding model. After that, everything runs locally.
+
+To run the tests:
+
+```bash
+pip install pytest
+python -m pytest app/tests
+```
+
+To use the optional fallback model, run `ollama pull deepseek-coder`.
+
+## Current limits
+
+- **Trading can stop and not restart.** If average agent trust falls below 45% in one type of market, new trades there are blocked. With no new results, the scores cannot recover without a manual reset.
+- **The metrics endpoint is not connected.** `/api/v1/metrics` exists but does not receive trade results.
+- **No backtest is published.** There is no evidence here that the strategy is profitable.
+- **Tests cover only the trust scores.** The council, judge and risk rules are not tested automatically yet.
+
+## Next steps
+
+1. Add tests for the council, judge and risk rules.
+2. Backtest the council against a single LLM and a rules-only strategy.
+3. Measure which agents improve decisions, and remove those that do not.
+4. Connect the metrics endpoint to real trade results.
+
+## Built with
+
+Python, FastAPI, Pydantic, Ollama, Llama 3 and ChromaDB
+
+---
+
+*A hackathon project for research and learning. It is not financial advice and should not be used with real money.*

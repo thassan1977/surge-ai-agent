@@ -127,10 +127,8 @@ class AgentPerformanceTracker:
     def _persist(self):
         try:
             payload = json.dumps({agent: dict(regime_data) for agent, regime_data in self._stats.items()})
-            try:
-                self.collection.update(ids=[self.STORAGE_KEY], documents=[payload])
-            except Exception:
-                self.collection.add(ids=[self.STORAGE_KEY], documents=[payload])
+            # upsert, because update() silently ignores an id that does not exist yet
+            self.collection.upsert(ids=[self.STORAGE_KEY], documents=[payload])
         except Exception as e:
             logger.warning("Persist failed: %s", e)
 

@@ -825,6 +825,7 @@ class AIStrategist:
             if feedback.agent_verdicts:
                 self.perf_tracker.record_outcome(
                     agent_verdicts=feedback.agent_verdicts,
+                    trade_action=existing["metadatas"][0].get("action"),
                     actual_profitable=(feedback.pnl > 0),
                     regime=feedback.market_regime,
                 )

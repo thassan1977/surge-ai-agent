@@ -12,6 +12,8 @@ httpx==0.27.0
 # --- Vector Database & RAG ---
 # ChromaDB handles local vector storage and semantic search
 chromadb==0.4.24
+# Newer tokenizers releases break the embedding model in this ChromaDB version
+tokenizers<0.21
 
 # --- Math & Risk Analytics ---
 # Required for Z-Score volatility and Kelly math in the Risk Engine
