@@ -19,6 +19,8 @@ class RiskEngine:
     MIN_REWARD_RISK       = 1.5
     MAX_CONCURRENT_RISK   = 0.1 # was 0.04
     FUNDING_SQUEEZE_THRESHOLD = -0.0005
+    # Closed trades needed in a regime before low agent trust can block trading
+    MIN_RESULTS_FOR_TRUST_VETO = 20
     ATR_SL_MULTIPLIER     = 2.0 
 
     def validate_intent(
@@ -27,13 +29,15 @@ class RiskEngine:
         decision: TradeDecision,
         req: AnalysisRequest = None,
         bayesian_mean: float = 0.5,
+        result_count: int = 0,
     ) -> TradeDecision:
         
         if decision.action == "HOLD":
             return decision
 
         # ── 1. Bayesian Council Confidence Gate ─────────────────────
-        if bayesian_mean < 0.45 and decision.action in ("BUY", "SELL"):
+        if (result_count >= self.MIN_RESULTS_FOR_TRUST_VETO
+                and bayesian_mean < 0.45 and decision.action in ("BUY", "SELL")):
             delta = 0.45 - bayesian_mean
             return self._abort(
                 decision,

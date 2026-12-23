@@ -27,12 +27,14 @@ DECAY_RATE = 0.98
 
 class AgentPerformanceTracker:
     STORAGE_KEY = "agent_performance_stats"
+    COUNTS_KEY = "trade_result_counts"
 
     def __init__(self, chroma_client: chromadb.PersistentClient):
         self.collection = chroma_client.get_or_create_collection("agent_performance")
         self._stats = defaultdict(
             lambda: defaultdict(lambda: {"alpha": ALPHA_PRIOR, "beta": BETA_PRIOR})
         )
+        self._result_counts: Dict[str, int] = defaultdict(int)  # closed trades per regime
         self._load()
 
     def get_weights(self, regime: str) -> Dict[str, float]:
@@ -54,12 +56,18 @@ class AgentPerformanceTracker:
             return 0.5
         return sum(weights.values()) / len(weights)
 
+    def get_result_count(self, regime: str) -> int:
+        """Number of closed trades learned from in this regime."""
+        return self._result_counts.get(regime, 0)
+
     def record_outcome(self, agent_verdicts: List[Dict], trade_action: str, actual_profitable: bool, regime: str):
         """
         Evaluates agents based on their specific signal vs the actual trade outcome.
         """
         if not agent_verdicts or not trade_action:
             return
+
+        self._result_counts[regime] += 1
 
         for verdict in agent_verdicts:
             agent_name = verdict.get("agent_name") or verdict.get("agentName", "")
@@ -128,7 +136,10 @@ class AgentPerformanceTracker:
         try:
             payload = json.dumps({agent: dict(regime_data) for agent, regime_data in self._stats.items()})
             # upsert, because update() silently ignores an id that does not exist yet
-            self.collection.upsert(ids=[self.STORAGE_KEY], documents=[payload])
+            self.collection.upsert(
+                ids=[self.STORAGE_KEY, self.COUNTS_KEY],
+                documents=[payload, json.dumps(self._result_counts)],
+            )
         except Exception as e:
             logger.warning("Persist failed: %s", e)
 
@@ -143,5 +154,9 @@ class AgentPerformanceTracker:
                         {k: v for k, v in regime_data.items()}
                     )
                 logger.info("Loaded Bayesian stats for %d agents", len(raw))
+
+            counts = self.collection.get(ids=[self.COUNTS_KEY])
+            if counts and counts["documents"]:
+                self._result_counts.update(json.loads(counts["documents"][0]))
         except Exception:
             logger.info("Starting fresh Bayesian tracker")

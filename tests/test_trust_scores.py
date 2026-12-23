@@ -6,8 +6,9 @@ import pytest
 from chromadb.api.client import SharedSystemClient
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
-from app.schemas.market_data import TradeFeedbackRequest
+from app.schemas.market_data import AnalysisRequest, TradeDecision, TradeFeedbackRequest
 from app.services.ai_strategist import AIStrategist
+from app.services.risk_engine import RiskEngine
 
 REGIME = "BULL_TREND"
 
@@ -71,3 +72,35 @@ def test_trust_scores_survive_a_restart(new_strategist):
 
     assert new_strategist().perf_tracker.get_weights(REGIME) == first.perf_tracker.get_weights(REGIME)
     assert first.perf_tracker.get_weights(REGIME)["TechnicalAlpha"] > 0.5
+
+
+ALL_BUY = [{"agentName": name, "signal": "BUY"} for name in (
+    "TechnicalAlpha", "MacroSentiment", "OnChainIntel",
+    "RiskAuditor", "DevilsAdvocate", "MicrostructureAlpha",
+)]
+
+
+@pytest.mark.parametrize("losses, blocked", [(1, False), (19, False), (20, True)])
+def test_low_trust_blocks_trades_only_after_enough_results(new_strategist, losses, blocked):
+    tracker = new_strategist().perf_tracker
+    for _ in range(losses):
+        tracker.record_outcome(ALL_BUY, trade_action="BUY", actual_profitable=False, regime=REGIME)
+
+    tracker = new_strategist().perf_tracker  # the count must survive a restart
+    assert tracker.get_result_count(REGIME) == losses
+    assert tracker.get_result_count("RANGING") == 0
+    assert tracker.get_council_confidence(REGIME) < 0.45
+
+    request = AnalysisRequest(news="", balanceUsdc=10_000, market={
+        "symbol": "ETH/USDC", "currentPrice": 2200, "rsi": 55, "atr": 9, "ema200": 2150,
+        "volatility": 1.2, "marketRegime": REGIME,
+    })
+    trade = TradeDecision(action="BUY", confidence=0.8, reasoning="test",
+                          takeProfitPct=0.014, stopLossPct=0.006, marketRegime=REGIME)
+    result = RiskEngine().validate_intent(
+        request.market, trade, request,
+        tracker.get_council_confidence(REGIME), tracker.get_result_count(REGIME),
+    )
+
+    assert result.action == ("HOLD" if blocked else "BUY")
+    assert ("COUNCIL_VETO" in result.reasoning) is blocked

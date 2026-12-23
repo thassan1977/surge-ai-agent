@@ -117,7 +117,7 @@ To use the optional fallback model, run `ollama pull deepseek-coder`.
 
 ## Current limits
 
-- **Trading can stop and not restart.** If average agent trust falls below 45% in one type of market, new trades there are blocked. With no new results, the scores cannot recover without a manual reset.
+- **Trading can stop and not restart.** After at least 20 results in one type of market, average agent trust below 45% blocks new trades there. With no new results, the scores cannot recover without a manual reset.
 - **The metrics endpoint is not connected.** `/api/v1/metrics` exists but does not receive trade results.
 - **No backtest is published.** There is no evidence here that the strategy is profitable.
 - **Tests cover only the trust scores.** The council, judge and risk rules are not tested automatically yet.

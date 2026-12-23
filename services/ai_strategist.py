@@ -679,6 +679,7 @@ class AIStrategist:
         # ── 10. PERFORMANCE & MEMORY ──────────────────────────────────────────
         agent_weights = self.perf_tracker.get_weights(regime_val)
         bayesian_mean = self.perf_tracker.get_council_confidence(regime_val)
+        result_count = self.perf_tracker.get_result_count(regime_val)
 
         past_lessons, regime_lessons = await asyncio.gather(
             self._query_trade_memory(m.rsi, m.price_trend, regime_val),
@@ -730,7 +731,7 @@ class AIStrategist:
                 )
                 decision.vetoTtriggered = ""
                 decision = self._strict_validate_decision(decision, regime)
-                decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean)
+                decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean, result_count)
                 
                 if decision.action == "HOLD" and decision.confidence == 0.0:
                     return decision
@@ -767,7 +768,7 @@ class AIStrategist:
         decision.stop_loss_pct = final_sl
 
         decision = self._strict_validate_decision(decision, regime)
-        decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean)
+        decision = self.risk_engine.validate_intent(m, decision, req, bayesian_mean, result_count)
         if decision.action == "HOLD" and decision.confidence == 0.0:
             if not getattr(decision, 'vetoTtriggered', None):
                 decision.vetoTtriggered = "JUDGE_RISK_VETO"
