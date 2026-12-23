@@ -20,5 +20,3 @@ scipy==1.13.0
 # --- Utilities ---
 # To manage local environment variables like OLLAMA_BASE_URL
 python-dotenv==1.0.1
-
-# REMOVED
